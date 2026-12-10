@@ -1,0 +1,226 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Water Pour ASMR</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#1d1a17;font-family:system-ui,sans-serif;user-select:none}
+canvas{display:block;touch-action:none;cursor:grab}
+#bar{position:fixed;top:12px;left:50%;transform:translateX(-50%);display:flex;gap:10px;align-items:center;background:rgba(255,255,255,.9);padding:8px 14px;border-radius:999px;box-shadow:0 4px 16px rgba(0,0,0,.3);font-size:14px;color:#444;z-index:2;white-space:nowrap}
+button,a.btn{border:0;background:#e3f2ff;border-radius:999px;padding:6px 12px;cursor:pointer;font-size:13px;color:#234;text-decoration:none}
+button.on{background:#9fd3ff}
+#hint{position:fixed;bottom:30px;width:100%;text-align:center;color:#f4e9dc;font-size:17px;transition:opacity 1.2s;pointer-events:none;text-shadow:0 1px 4px #000}
+</style></head><body>
+<div id="bar"><button id="snd" class="on">🔊 Sound</button><button id="kind">🍾 Glass bottle</button><button id="refill">Refill bottle (R)</button><button id="empty">Empty glass</button><span id="lvl">Glass 0%</span><a class="btn" href="index.html">🧼 Soap game</a></div>
+<div id="hint">Hold and drag left to tilt the bottle and pour 💧 · right-drag to rotate · scroll to zoom · headphones 🎧</div>
+<script src="three.min.js"></script><script src="GLTFLoader.js"></script><script src="RoomEnvironment.js"></script><script src="models.js"></script><script src="sounds.js"></script>
+<script>
+// units: 1 = 10cm. Glass sits at the origin on the board, bottle pivots over it.
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.outputEncoding=THREE.sRGBEncoding;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=.9;renderer.localClippingEnabled=true;
+document.body.appendChild(renderer.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color('#1d1a17');
+const pmrem=new THREE.PMREMGenerator(renderer);scene.environment=pmrem.fromScene(new THREE.RoomEnvironment(),.04).texture;
+const camera=new THREE.PerspectiveCamera(36,1,.05,100);
+let yaw=-.15,pitch=.22,dist=7.4;const target=new THREE.Vector3(.6,1.65,0);
+function placeCam(){camera.position.set(target.x+Math.sin(yaw)*Math.cos(pitch)*dist,target.y+Math.sin(pitch)*dist,target.z+Math.cos(yaw)*Math.cos(pitch)*dist);camera.lookAt(target);}
+const sun=new THREE.DirectionalLight('#fff',1.1);sun.position.set(3,6,4);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);
+Object.assign(sun.shadow.camera,{left:-4,right:4,top:4,bottom:-4,near:1,far:20});sun.shadow.radius=4;scene.add(sun);
+scene.add(new THREE.HemisphereLight('#fff6ea','#4a3020',.25));
+
+// fallback board until the real model loads
+const board=new THREE.Mesh(new THREE.BoxGeometry(6,.3,3.4),new THREE.MeshStandardMaterial({color:'#9c6b43',roughness:.7}));board.position.y=-.15;board.receiveShadow=true;scene.add(board);
+new THREE.GLTFLoader().parse(JSON.stringify(ASSETS.wooden_cutting_board),'',g=>{
+  const m=g.scene;m.scale.setScalar(13);m.traverse(o=>{if(o.isMesh)o.receiveShadow=true;});
+  const bb=new THREE.Box3().setFromObject(m);m.position.set(.6-(bb.min.x+bb.max.x)/2,-bb.max.y+.003,-(bb.min.z+bb.max.z)/2);scene.add(m);board.visible=false;});
+
+// ---------- materials ----------
+const glassMat=new THREE.MeshPhysicalMaterial({color:'#f4fbff',roughness:.04,metalness:0,transparent:true,opacity:.22,envMapIntensity:1.6,side:THREE.DoubleSide,depthWrite:false,clearcoat:1,clearcoatRoughness:.02});
+const waterMat=()=>new THREE.MeshPhysicalMaterial({color:'#d6efff',roughness:.03,transmission:1,thickness:.6,ior:1.33,attenuationColor:new THREE.Color('#9fd8ff'),attenuationDistance:2.5,envMapIntensity:1.2,side:THREE.DoubleSide});
+
+// ---------- glass ----------
+const GH=1.25,GB=.12,rIn=y=>.395+.06*(y-GB)/(GH-GB);       // inner wall radius at height y
+const lathe=(pts,seg=64)=>new THREE.LatheGeometry(pts.map(p=>new THREE.Vector2(p[0],p[1])),seg);
+const glass=new THREE.Mesh(lathe([[0,0],[.4,0],[.42,.02],[.48,GH],[.465,GH],[.41,GB],[0,GB]]),glassMat);glass.renderOrder=2;scene.add(glass);
+const gWater=new THREE.Mesh(new THREE.BufferGeometry(),waterMat());scene.add(gWater);
+const surf=new THREE.Mesh(new THREE.RingGeometry(.001,1,72,14),waterMat());surf.rotation.x=-Math.PI/2;scene.add(surf);
+const surfBase=surf.geometry.attributes.position.array.slice();
+let glassFill=0,shownLevel=-1;
+function updateGlassWater(t,flowAmt,hit){
+  const top=GB+.002+glassFill*(GH-GB-.012);
+  gWater.visible=surf.visible=glassFill>.004;
+  if(Math.abs(top-shownLevel)>.002){shownLevel=top;gWater.geometry.dispose();gWater.geometry=lathe([[0,GB+.002],[rIn(GB)-.003,GB+.002],[rIn(top)-.003,top]]);}
+  // ripples spreading from where the stream hits
+  const r=rIn(top)-.003,p=surf.geometry.attributes.position,a=p.array;surf.position.y=top;
+  for(let i=0;i<p.count;i++){const x=surfBase[i*3]*r,y=surfBase[i*3+1]*r;
+    const d=hit?Math.hypot(x-hit.x,-y-hit.z):9;
+    a[i*3]=x;a[i*3+1]=y;a[i*3+2]=flowAmt*.012*Math.sin(d*38-t*22)*Math.exp(-d*3)+.002*Math.sin(x*9+t*2)*Math.cos(y*7+t*1.7);}
+  p.needsUpdate=true;surf.geometry.computeVertexNormals();
+}
+
+// overflow: a thin water sheet down the outside of the glass, and a puddle spreading on the board
+const sheetMat=new THREE.MeshPhysicalMaterial({color:'#dff3ff',roughness:.02,transparent:true,opacity:0,envMapIntensity:1.6,depthWrite:false,side:THREE.DoubleSide});
+const sheet=new THREE.Mesh(lathe([[.494,GH+.004],[.488,GH-.2],[.436,.02],[.6,.004]]),sheetMat);sheet.renderOrder=4;scene.add(sheet);
+const pg=new THREE.CircleGeometry(1,96);{const p=pg.attributes.position;for(let i=1;i<p.count;i++){const a=Math.atan2(p.getY(i),p.getX(i)),k=1+.12*Math.sin(a*3+1)+.07*Math.sin(a*7+2)+.04*Math.sin(a*13);p.setXY(i,p.getX(i)*k,p.getY(i)*k);}}
+const puddle=new THREE.Mesh(pg,waterMat());puddle.material.thickness=.02;puddle.rotation.x=-Math.PI/2;puddle.position.y=.004;puddle.visible=false;scene.add(puddle);
+let puddleVol=0,overSm=0;
+
+// ---------- bottle ----------
+const BL=2.4,PIV=new THREE.Vector3(1.45,2.2,0);              // bottle length, pivot (hand) point
+const outer=[[0,0],[.3,0],[.34,.04],[.35,.15],[.35,.5],[.335,.56],[.35,.62],[.35,1.15],[.335,1.21],[.35,1.27],[.35,1.45],[.33,1.6],[.22,1.85],[.13,2.05],[.12,2.25],[.14,2.27],[.14,2.33],[.12,2.35],[.12,BL]];
+const inner=[[0,.03],[.32,.03],[.33,.15],[.33,1.45],[.31,1.6],[.2,1.85],[.11,2.05],[.105,2.38],[0,2.38]];
+const pivot=new THREE.Group();pivot.position.copy(PIV);scene.add(pivot);
+const bottle=new THREE.Group();bottle.position.y=-BL/2;pivot.add(bottle);
+const bottleGlass=glassMat.clone();bottleGlass.color.set('#cdeedd');bottleGlass.opacity=.3;   // thick, faintly green glass
+const bottleMesh=new THREE.Mesh(lathe(outer),bottleGlass);bottleMesh.renderOrder=3;bottle.add(bottleMesh);
+// paper label
+const lc=document.createElement('canvas');lc.width=1024;lc.height=256;const lx=lc.getContext('2d');
+const lg=lx.createLinearGradient(0,0,0,256);lg.addColorStop(0,'#1e88e5');lg.addColorStop(1,'#0d47a1');lx.fillStyle=lg;lx.fillRect(0,0,1024,256);
+lx.fillStyle='#fff';lx.font='bold 110px Georgia';lx.textAlign='center';lx.fillText('Glacia',512,150);lx.font='32px system-ui';lx.fillText('NATURAL SPRING WATER · 500 ml',512,215);
+for(let i=0;i<14;i++){lx.fillStyle=`rgba(255,255,255,${.08+Math.random()*.1})`;lx.beginPath();lx.arc(Math.random()*1024,Math.random()*90,10+Math.random()*30,0,7);lx.fill();}
+const ltex=new THREE.CanvasTexture(lc);ltex.encoding=THREE.sRGBEncoding;
+const label=new THREE.Mesh(new THREE.CylinderGeometry(.353,.353,.5,64,1,true),new THREE.MeshStandardMaterial({map:ltex,roughness:.45,side:THREE.DoubleSide}));
+label.position.y=.88;label.castShadow=true;bottle.add(label);
+// water inside the bottle, cut by a world-space horizontal plane at the water line
+const clip=new THREE.Plane(new THREE.Vector3(0,-1,0),0);
+const bWaterMat=waterMat();bWaterMat.clippingPlanes=[clip];
+const bWater=new THREE.Mesh(lathe(inner),bWaterMat);bottle.add(bWater);
+// cap lying on the board
+const cap=new THREE.Mesh(new THREE.CylinderGeometry(.15,.15,.2,32),new THREE.MeshStandardMaterial({color:'#1565c0',roughness:.4}));cap.position.set(2.4,.1,.7);cap.castShadow=true;scene.add(cap);
+// sample points inside the bottle: the water line is the height that leaves `bottleFill` of them below
+const rMax=y=>{for(let i=1;i<inner.length;i++)if(y<=inner[i][1]){const a=inner[i-1],b=inner[i];return a[0]+(b[0]-a[0])*(y-a[1])/(b[1]-a[1]);}return 0;};
+const pts=[];while(pts.length<1800){const x=(Math.random()*2-1)*.33,z=(Math.random()*2-1)*.33,y=.03+Math.random()*2.35;if(Math.hypot(x,z)<=rMax(y))pts.push(x,y,z);}
+const ys=new Float32Array(pts.length/3);
+let bottleFill=.95;
+function waterLine(){
+  if(bottleFill<=.002)return -99;const e=bottle.matrixWorld.elements;
+  for(let i=0;i<ys.length;i++)ys[i]=e[1]*pts[i*3]+e[5]*pts[i*3+1]+e[9]*pts[i*3+2]+e[13];
+  ys.sort();return ys[Math.min(ys.length-1,Math.floor(bottleFill*ys.length))];
+}
+
+// ---------- stream, splash, bubbles ----------
+const streamMat=waterMat();streamMat.thickness=.15;
+const stream=new THREE.Mesh(new THREE.BufferGeometry(),streamMat);scene.add(stream);
+const dropMat=new THREE.MeshStandardMaterial({color:'#e8f6ff',roughness:.05,transparent:true,opacity:.75,envMapIntensity:1.5});
+const MAXD=260,drops=new THREE.InstancedMesh(new THREE.SphereGeometry(1,8,6),dropMat,MAXD);scene.add(drops);
+const bubMat=new THREE.MeshStandardMaterial({color:'#ffffff',roughness:.1,transparent:true,opacity:.45,envMapIntensity:1.5});
+const MAXB=200,bubs=new THREE.InstancedMesh(new THREE.SphereGeometry(1,8,6),bubMat,MAXB);bubs.renderOrder=1;scene.add(bubs);
+const D=[],B=[],dm=new THREE.Object3D(),ZERO=new THREE.Matrix4().makeScale(0,0,0);
+for(let i=0;i<MAXD;i++){D.push(null);drops.setMatrixAt(i,ZERO);}for(let i=0;i<MAXB;i++){B.push(null);bubs.setMatrixAt(i,ZERO);}
+let dI=0,bI=0;
+const mouth=new THREE.Vector3(),axis=new THREE.Vector3(),gTop=()=>GB+glassFill*(GH-GB-.012);
+function buildStream(flow,t){
+  // ballistic path from the mouth until it hits the glass water / glass bottom / board
+  const v=axis.clone().multiplyScalar(.9+1.8*flow),p=mouth.clone(),path=[p.clone()],dt=.006;let hit=null,inGlass=false,over=0;
+  for(let i=0;i<120;i++){v.y-=98*dt;p.addScaledVector(v,dt);
+    const r=Math.hypot(p.x,p.z);const floor=r<rIn(GH)?gTop():0;
+    if(p.y<=floor){p.y=floor;inGlass=r<rIn(GH);hit=p.clone();path.push(p.clone());break;}
+    path.push(p.clone());}
+  if(!hit)hit=p.clone();
+  for(let i=1;i<path.length-1;i++){path[i].x+=Math.sin(t*31+i*1.7)*.004*flow;path[i].z+=Math.cos(t*27+i*1.3)*.004*flow;}
+  stream.geometry.dispose();
+  stream.geometry=path.length>2?new THREE.TubeGeometry(new THREE.CatmullRomCurve3(path),40,.018+.05*flow,12,false):new THREE.BufferGeometry();
+  return {hit,inGlass};
+}
+
+// ---------- audio: a real pouring recording, looped over its loudest stretch, volume follows the flow ----------
+let A,master,src=null,gainN,peak,sound=true,kind='glass',bufs={};
+function loudRegion(buf){   // find the longest loud run so the loop skips silence/handling noise
+  const d=buf.getChannelData(0),sr=buf.sampleRate,w=Math.floor(sr*.05),rms=[];
+  for(let i=0;i+w<=d.length;i+=w){let s=0;for(let j=i;j<i+w;j++)s+=d[j]*d[j];rms.push(Math.sqrt(s/w));}
+  const thr=Math.max(...rms)*.3;let best=[0,rms.length],cur=null,gap=0;
+  rms.forEach((v,i)=>{if(v>=thr){if(!cur)cur=[i,i];cur[1]=i;gap=0;}else if(cur&&++gap>6){if(cur[1]-cur[0]>best[1]-best[0]||best[1]===rms.length)best=cur.slice();cur=null;}});
+  if(cur&&(cur[1]-cur[0]>best[1]-best[0]||best[1]===rms.length))best=cur;
+  const s=best[0]*.05+.15,e=best[1]*.05-.15;return e-s>1?[s,e]:[0,buf.duration];
+}
+async function initAudio(){
+  if(A){A.resume();return;}
+  A=new AudioContext();master=A.createGain();master.gain.value=1.3;
+  // punch: soft saturation for weight, compressor so the louder pour doesn't clip
+  const sat=A.createWaveShaper(),cv2=new Float32Array(1024);for(let i=0;i<1024;i++){const x=i/511.5-1;cv2[i]=Math.tanh(x*2.2)/Math.tanh(2.2);}sat.curve=cv2;sat.oversample='2x';
+  const comp=A.createDynamicsCompressor();comp.threshold.value=-18;comp.ratio.value=4;comp.attack.value=.005;comp.release.value=.15;
+  master.connect(sat).connect(comp).connect(A.destination);
+  peak=A.createBiquadFilter();peak.type='peaking';peak.Q.value=1.2;peak.gain.value=5;
+  // big thick bottle: boomy hollow body + low shelf
+  const shelf=A.createBiquadFilter();shelf.type='lowshelf';shelf.frequency.value=240;shelf.gain.value=10;
+  const body=A.createBiquadFilter();body.type='peaking';body.frequency.value=135;body.Q.value=2.5;body.gain.value=11;
+  gainN=A.createGain();gainN.gain.value=0;peak.connect(shelf).connect(body).connect(gainN);
+  gainN.connect(master);
+  for(const k in POUR_SOUNDS){const bin=Uint8Array.from(atob(POUR_SOUNDS[k].split(',')[1]),c=>c.charCodeAt(0));
+    try{const b=await A.decodeAudioData(bin.buffer);bufs[k]={b,r:loudRegion(b)};}catch(e){console.warn('decode failed',k,e);}}
+  startLoop();
+}
+function startLoop(){
+  if(src){src.stop();src.disconnect();}const s=bufs[kind];if(!s)return;
+  src=A.createBufferSource();src.buffer=s.b;src.loop=true;src.loopStart=s.r[0];src.loopEnd=s.r[1];
+  src.connect(peak);src.start(0,s.r[0]);
+}
+let glugT=0,surge=0,pulse=1;
+function glug(){surge=1;}
+function audioFrame(flow,inGlass,dt){
+  surge*=Math.exp(-dt*10);pulse=flow>.02?.65+.35*surge:1;
+  glugT-=dt;if(flow>.06&&glugT<=0){glug();glugT=(.75+.5*Math.random())/(2.6+2.4*flow);}
+  if(!A||!src)return;const t=A.currentTime;
+  gainN.gain.setTargetAtTime(sound?Math.min(2.4,flow*2.8)*(inGlass?1:.75)*(.35+.65*surge):0,t,.025);   // pump on each glug: gloup... gloup...
+  // as the glass fills the pour brightens and lifts slightly in pitch
+  peak.frequency.setTargetAtTime(500+3500*Math.pow(glassFill,1.4),t,.1);
+  src.playbackRate.setTargetAtTime(.72+.16*glassFill,t,.2);   // slowed down = deeper, bigger bottle
+}
+
+// ---------- input ----------
+let tilt=0,tiltT=0,holding=false,rot=false,last=null,hintOn=true;
+const cv=renderer.domElement;
+cv.addEventListener('contextmenu',e=>e.preventDefault());
+cv.addEventListener('pointerdown',e=>{initAudio();cv.setPointerCapture(e.pointerId);last={x:e.clientX,y:e.clientY};
+  if(e.button===2||e.shiftKey)rot=true;else{holding=true;cv.style.cursor='grabbing';}});
+cv.addEventListener('pointermove',e=>{if(!last)return;const dx=e.clientX-last.x,dy=e.clientY-last.y;
+  if(rot){yaw-=dx*.008;pitch=Math.min(1.3,Math.max(-.1,pitch+dy*.006));placeCam();}
+  else if(holding){tiltT=Math.min(2.5,Math.max(0,tiltT-dx*.006+dy*.002));if(hintOn&&tiltT>.4){hintOn=false;document.getElementById('hint').style.opacity=0;}}
+  last={x:e.clientX,y:e.clientY};});
+addEventListener('pointerup',()=>{holding=rot=false;last=null;tiltT=0;cv.style.cursor='grab';});   // let go = set the bottle upright
+cv.addEventListener('wheel',e=>{dist=Math.min(12,Math.max(2.5,dist*(1+e.deltaY*.001)));placeCam();},{passive:true});
+document.getElementById('snd').onclick=e=>{sound=!sound;e.target.classList.toggle('on',sound);e.target.textContent=sound?'🔊 Sound':'🔇 Sound';};
+document.getElementById('kind').onclick=e=>{kind=kind==='glass'?'plastic':'glass';e.target.textContent=kind==='glass'?'🍾 Glass bottle':'🧴 Plastic bottle';if(A)startLoop();};
+document.getElementById('refill').onclick=()=>{bottleFill=.95;};
+document.getElementById('empty').onclick=()=>{glassFill=0;puddleVol=0;puddle.visible=false;};
+addEventListener('keydown',e=>{if(e.key==='r'||e.key==='R')bottleFill=.95;});
+
+// ---------- loop ----------
+function resize(){renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();}
+const clock=new THREE.Clock();let flowSm=0;
+function frame(){
+  const dt=Math.min(clock.getDelta(),.033),t=clock.elapsedTime;
+  tilt+=(tiltT-tilt)*Math.min(1,dt*(holding?9:4));pivot.rotation.z=tilt;pivot.updateMatrixWorld(true);
+  mouth.set(0,BL,0).applyMatrix4(bottle.matrixWorld);axis.set(0,1,0).transformDirection(bottle.matrixWorld);
+  const wl=waterLine();clip.constant=wl;
+  // pours once the water line rises above the mouth
+  const flow=bottleFill>.002?Math.min(1,Math.max(0,(wl-mouth.y)/.28)):0;
+  flowSm+=(flow-flowSm)*Math.min(1,dt*10);
+  let hit=null,inGlass=false;
+  if(flowSm>.01){const s=buildStream(flowSm*(.55+.45*pulse),t);hit=s.hit;inGlass=s.inGlass;stream.visible=true;
+    const vol=flowSm*(.55+.45*pulse)*.22*dt;bottleFill=Math.max(0,bottleFill-vol);
+    const add=vol*.95,took=inGlass?Math.min(add,1-glassFill):0;glassFill+=took;over=add-took;puddleVol+=over;
+    // splash droplets
+    for(let k=0;k<Math.ceil(flowSm*4);k++){const a=Math.random()*6.28,s2=.4+Math.random()*1.2*flowSm;
+      D[dI]={p:hit.clone(),v:new THREE.Vector3(Math.cos(a)*s2*.5,.6+Math.random()*1.4*flowSm,Math.sin(a)*s2*.5),y0:hit.y,r:.008+Math.random()*.014};dI=(dI+1)%MAXD;}
+    if(inGlass&&glassFill>.04)for(let k=0;k<Math.ceil(flowSm*3);k++){
+      B[bI]={p:new THREE.Vector3(hit.x+(Math.random()-.5)*.1,Math.max(GB+.03,hit.y-Math.random()*(hit.y-GB)*.8),hit.z+(Math.random()-.5)*.1),r:.006+Math.random()*.016,sp:.3+Math.random()*.5};bI=(bI+1)%MAXB;}
+  }else stream.visible=false;
+  for(let i=0;i<MAXD;i++){const d=D[i];if(!d)continue;d.v.y-=9.8*dt*1.6;d.p.addScaledVector(d.v,dt);
+    if(d.p.y<d.y0-.01){D[i]=null;drops.setMatrixAt(i,ZERO);continue;}dm.position.copy(d.p);dm.scale.setScalar(d.r);dm.updateMatrix();drops.setMatrixAt(i,dm.matrix);}
+  drops.instanceMatrix.needsUpdate=true;
+  const top=gTop();
+  for(let i=0;i<MAXB;i++){const b=B[i];if(!b)continue;b.p.y+=b.sp*dt;b.p.x+=Math.sin(t*9+i)*.0008;
+    if(b.p.y>top-.005||glassFill<.02){B[i]=null;bubs.setMatrixAt(i,ZERO);continue;}dm.position.copy(b.p);dm.scale.setScalar(b.r);dm.updateMatrix();bubs.setMatrixAt(i,dm.matrix);}
+  bubs.instanceMatrix.needsUpdate=true;
+  // overflow visuals
+  const full=inGlass&&glassFill>=.999;overSm+=((full?over/dt:0)-overSm)*Math.min(1,dt*6);
+  sheetMat.opacity=Math.min(.55,overSm*4);sheet.visible=sheetMat.opacity>.01;
+  if(full&&over>0)for(let k=0;k<3;k++){const a=Math.random()*6.28;
+    D[dI]={p:new THREE.Vector3(Math.cos(a)*.49,GH-Math.random()*.9,Math.sin(a)*.49),v:new THREE.Vector3(Math.cos(a)*.15,-.4-Math.random(),Math.sin(a)*.15),y0:.01,r:.006+Math.random()*.01};dI=(dI+1)%MAXD;}
+  if(puddleVol>0){puddle.visible=true;puddle.scale.setScalar(Math.min(3,.45+Math.sqrt(puddleVol)*2.6));}
+  updateGlassWater(t,inGlass?flowSm:0,inGlass?hit:null);
+  bWater.visible=bottleFill>.002;
+  audioFrame(flowSm,inGlass,dt);
+  document.getElementById('lvl').textContent=`Glass ${Math.round(glassFill*100)}% · Bottle ${Math.round(bottleFill/.95*100)}%`;
+  renderer.render(scene,camera);requestAnimationFrame(frame);
+}
+addEventListener('resize',resize);resize();placeCam();requestAnimationFrame(frame);
+</script></body></html>

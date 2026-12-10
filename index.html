@@ -1,0 +1,240 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Soap Cubes ASMR 3D</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#2e2219;font-family:system-ui,sans-serif;user-select:none}
+canvas{display:block;cursor:none;touch-action:none}
+#bar *{white-space:nowrap}#sws{display:flex}#bar{position:fixed;top:12px;left:50%;transform:translateX(-50%);display:flex;gap:10px;align-items:center;background:rgba(255,255,255,.88);padding:8px 14px;border-radius:999px;box-shadow:0 4px 16px rgba(0,0,0,.3);font-size:14px;color:#444;z-index:2}
+.sw{display:inline-block;width:22px;height:22px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #bbb;cursor:pointer;margin:0 2px;vertical-align:middle}
+button{border:0;background:#eee6ff;border-radius:999px;padding:6px 12px;cursor:pointer;font-size:13px}
+button.on{background:#c9b6ff}
+#hint{position:fixed;bottom:30px;width:100%;text-align:center;color:#f4e9dc;font-size:17px;transition:opacity 1.2s;pointer-events:none;text-shadow:0 1px 4px #000}
+#knife{position:fixed;left:0;top:0;pointer-events:none;z-index:3;transform-origin:0 0}
+</style></head><body>
+<div id="bar"><span id="sws"></span><button id="starch">Starch</button><button id="snd" class="on">🔊 Sound</button><span id="cnt">0 cubes</span><label style="display:flex;align-items:center;gap:6px">Cube size <input id="csz" type="range" min="0.07" max="0.25" step="0.01" value="0.1"></label><button id="new">New bar (N)</button><a href="pour.html" style="background:#e3f2ff;border-radius:999px;padding:6px 12px;font-size:13px;color:#234;text-decoration:none">💧 Pour game</a></div>
+<div id="hint">Drag on soap to cut 🔪 · drag background to rotate · scroll to zoom · headphones 🎧</div>
+<svg id="knife" style="display:none" width="110" height="30" viewBox="0 0 110 30"><defs><linearGradient id="bl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f7f9fb"/><stop offset="1" stop-color="#8f99a3"/></linearGradient></defs>
+<path d="M0 16 L60 16 L60 2 L12 2 Z" fill="url(#bl)"/><line x1="0" y1="16" x2="60" y2="16" stroke="#fff" stroke-width="1.2"/><rect x="60" y="4" width="48" height="12" rx="4" fill="#5b3a24"/></svg>
+<script src="three.min.js"></script><script src="GLTFLoader.js"></script><script src="RoomEnvironment.js"></script><script src="models.js"></script>
+<script>
+const BW=5.2,BH=.95,BD=2.1,RAD=.3;                 // bar size in scene units (~18cm long soap), edge rounding
+let S=.1,NX,NY,NZ,G,N;                             // S = cube size, set by the slider
+function setGrid(){NX=Math.round(BW/S);NY=Math.max(3,Math.round(BH/S));NZ=Math.round(BD/S);N=NX*NY*NZ;G=S*.95;}
+const COLORS=['#ff3d7f','#1fa8ff','#2fd35f','#ffc400','#9b4dff','#ff6a1f'];
+let lastHex,color,starch=false,sound=true,count=0,alive=0,respawn=0,hintOn=true;
+
+// ---------- scene ----------
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.outputEncoding=THREE.sRGBEncoding;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=.85;
+document.body.appendChild(renderer.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color('#2e2219');
+const camera=new THREE.PerspectiveCamera(38,1,.1,100);
+let yaw=0,pitch=.6,dist=6.6;
+function placeCam(){camera.position.set(Math.sin(yaw)*Math.cos(pitch)*dist,Math.sin(pitch)*dist,Math.cos(yaw)*Math.cos(pitch)*dist);camera.lookAt(0,.2,0);}
+const pmrem=new THREE.PMREMGenerator(renderer);scene.environment=pmrem.fromScene(new THREE.RoomEnvironment(),.04).texture;   // soft studio reflections
+scene.add(new THREE.HemisphereLight('#fff6ea','#5a3b25',.25));
+const sun=new THREE.DirectionalLight('#ffffff',1.1);sun.position.set(2.2,4,2.6);sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048);Object.assign(sun.shadow.camera,{left:-3,right:3,top:3,bottom:-3,near:1,far:12});sun.shadow.bias=-.0005;sun.shadow.radius=4;
+scene.add(sun);const fill=new THREE.DirectionalLight('#ffe9f2',.35);fill.position.set(-3,2,-1);scene.add(fill);
+
+// wooden cutting board
+const wc=document.createElement('canvas');wc.width=1024;wc.height=512;const w=wc.getContext('2d');
+w.fillStyle='#b98557';w.fillRect(0,0,1024,512);
+for(let y=0;y<512;y+=3){w.strokeStyle=`rgba(${90+Math.random()*40},${55+Math.random()*25},30,${.08+Math.random()*.12})`;w.lineWidth=1+Math.random()*2;
+  w.beginPath();w.moveTo(0,y);for(let x=0;x<=1024;x+=64)w.lineTo(x,y+Math.sin(x/140+y/30)*3);w.stroke();}
+const woodTex=new THREE.CanvasTexture(wc);woodTex.encoding=THREE.sRGBEncoding;
+const board=new THREE.Mesh(new THREE.BoxGeometry(5.5,.12,3.6),new THREE.MeshStandardMaterial({map:woodTex,roughness:.75}));
+board.position.y=-.06;board.receiveShadow=true;scene.add(board);
+
+// soap: one instanced cube per scored piece
+let cubeGeo=new THREE.BoxGeometry(1,1,1);const uH={value:new THREE.Vector3()};
+const soapMat=new THREE.MeshPhysicalMaterial({color:'#ffffff',roughness:.38,clearcoat:.6,clearcoatRoughness:.3,sheen:.25,sheenRoughness:.6,sheenColor:new THREE.Color('#ffffff')});
+soapMat.envMapIntensity=.35;const fallMat=soapMat.clone();
+// pull vertices outside the rounded-bar surface onto it, so edge cubes get smooth curved outer faces
+soapMat.onBeforeCompile=sh=>{
+  sh.uniforms.uH=uH;sh.uniforms.uR={value:RAD};
+  sh.vertexShader='uniform vec3 uH;uniform float uR;\n'+sh.vertexShader.replace('#include <project_vertex>',`
+    vec4 mvPosition=vec4(transformed,1.0);
+    #ifdef USE_INSTANCING
+      mvPosition=instanceMatrix*mvPosition;
+    #endif
+    vec3 hp=mvPosition.xyz-vec3(0.,uH.y,0.),lim=uH-uR,cc=clamp(hp,-lim,lim),dv=hp-cc;float dl=length(dv);
+    if(dl>uR){
+      #ifdef USE_INSTANCING
+        vec3 on=(instanceMatrix*vec4(objectNormal,0.)).xyz;
+      #else
+        vec3 on=objectNormal;
+      #endif
+      if(dot(dv/dl,on)>.2)vNormal=normalize(normalMatrix*(dv/dl));
+      mvPosition.xyz=cc+dv/dl*uR+vec3(0.,uH.y,0.);
+    }
+    mvPosition=modelViewMatrix*mvPosition;gl_Position=projectionMatrix*mvPosition;`);
+};
+let soap,fall,live,base=[],MAXF=0,F=[],nextF=0;
+const dummy=new THREE.Object3D(),ZERO=new THREE.Matrix4().makeScale(0,0,0),tmpC=new THREE.Color();
+const idx=(i,k,j)=>(k*NZ+j)*NX+i;
+const posOf=id=>{const i=id%NX,j=Math.floor(id/NX)%NZ,k=Math.floor(id/(NX*NZ));return new THREE.Vector3((i-(NX-1)/2)*S,(k+.5)*S,(j-(NZ-1)/2)*S);};
+function roundedOut(p){   // rounded-box SDF: drop cubes outside a soap-bar shape
+  const hx=NX*S/2,hy=NY*S/2,hz=NZ*S/2,qx=Math.abs(p.x)-(hx-RAD),qy=Math.abs(p.y-hy)-(hy-RAD),qz=Math.abs(p.z)-(hz-RAD);
+  return Math.hypot(Math.max(qx,0),Math.max(qy,0),Math.max(qz,0))+Math.min(Math.max(qx,qy,qz),0)-RAD>S*.25;}
+function cubeColor(id){const k=Math.floor(id/(NX*NZ));tmpC.copy(base[id]);tmpC.multiplyScalar(.9+.1*k/(NY-1));if(starch)tmpC.lerp(new THREE.Color('#ffffff'),.18);return tmpC;}
+function newBar(c){
+  lastHex=c||COLORS[Math.random()*COLORS.length|0];color=new THREE.Color(lastHex).convertSRGBToLinear();alive=0;respawn=0;
+  for(let n=0;n<MAXF;n++){F[n]=null;fall.setMatrixAt(n,ZERO);}nextF=0;fall.instanceMatrix.needsUpdate=true;
+  for(let id=0;id<N;id++){const i=id%NX,j=Math.floor(id/NX)%NZ,k=Math.floor(id/(NX*NZ));
+    // round off the top edges of the bar like a real soap
+    const edge=(i===0||i===NX-1)+(j===0||j===NZ-1);
+    if(roundedOut(posOf(id))){live[id]=0;soap.setMatrixAt(id,ZERO);base[id]=color.clone();continue;}
+    const v=(Math.random()-.5)*.05;base[id]=color.clone().offsetHSL(0,v,v*.6);
+    dummy.position.copy(posOf(id));dummy.rotation.set(0,0,0);dummy.scale.set(1,1,1);dummy.updateMatrix();
+    soap.setMatrixAt(id,dummy.matrix);soap.setColorAt(id,cubeColor(id));live[id]=1;alive++;}
+  soap.instanceMatrix.needsUpdate=true;soap.instanceColor.needsUpdate=true;
+}
+function recolor(){for(let id=0;id<N;id++)soap.setColorAt(id,cubeColor(id));soap.instanceColor.needsUpdate=true;
+  for(const m of [soapMat,fallMat]){m.roughness=starch?.85:.38;m.clearcoat=starch?0:.6;}}
+
+// falling pieces pool
+function buildSoap(){   // (re)create the cube grid for the current cube size
+  setGrid();
+  if(soap){scene.remove(soap,fall);soap.dispose();fall.dispose();}
+  cubeGeo.dispose();cubeGeo=new THREE.BoxGeometry(G,G,G);
+  soap=new THREE.InstancedMesh(cubeGeo,soapMat,N);soap.castShadow=soap.receiveShadow=true;scene.add(soap);
+  live=new Uint8Array(N);base=[];MAXF=N;
+  fall=new THREE.InstancedMesh(cubeGeo,fallMat,MAXF);fall.castShadow=fall.receiveShadow=true;scene.add(fall);
+  F=new Array(MAXF).fill(null);nextF=0;for(let n=0;n<MAXF;n++)fall.setMatrixAt(n,ZERO);fall.setColorAt(0,new THREE.Color());fall.instanceMatrix.needsUpdate=true;
+  uH.value.set(NX*S/2,NY*S/2,NZ*S/2);kPlane.constant=-NY*S;
+}
+const q=new THREE.Quaternion(),qd=new THREE.Quaternion(),e3=new THREE.Euler();
+function pop(id,normal,dir){
+  const p=posOf(id);const n=nextF;nextF=(nextF+1)%MAXF;
+  F[n]={p,v:new THREE.Vector3(normal.x*.8+dir.x*1.2+(Math.random()-.5)*.8,.6+Math.random()*.9,normal.z*.8+dir.z*1.2+(Math.random()-.5)*.8),
+    q:new THREE.Quaternion(),av:new THREE.Vector3((Math.random()-.5)*14,(Math.random()-.5)*14,(Math.random()-.5)*14),b:0,t:0};
+  fall.setColorAt(n,cubeColor(id));fall.instanceColor.needsUpdate=true;
+  live[id]=0;soap.setMatrixAt(id,ZERO);alive--;
+}
+
+// ---------- audio (synthesized ASMR crackle) ----------
+let A,noise,master,scrG,scrF;
+function initAudio(){
+  if(A){A.resume();return;}
+  A=new AudioContext();noise=A.createBuffer(1,A.sampleRate,A.sampleRate);
+  const d=noise.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+  master=A.createGain();const comp=A.createDynamicsCompressor();master.connect(comp).connect(A.destination);
+  const s=A.createBufferSource();s.buffer=noise;s.loop=true;
+  scrF=A.createBiquadFilter();scrF.type='bandpass';scrF.frequency.value=3000;scrF.Q.value=.7;
+  scrG=A.createGain();scrG.gain.value=0;s.connect(scrF).connect(scrG).connect(master);s.start();
+}
+function tick(t,fLo,fRange,vol,durMax){
+  const s=A.createBufferSource();s.buffer=noise;
+  const f=A.createBiquadFilter();f.type='bandpass';f.frequency.value=fLo+Math.random()*fRange;f.Q.value=1.2+Math.random()*2;
+  const g=A.createGain();const dur=.003+Math.random()*durMax;
+  g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.0005,t+dur);
+  s.connect(f).connect(g).connect(master);s.start(t,Math.random()*.9,dur+.01);
+}
+function crunch(n){if(!A||!sound)return;const t=A.currentTime,k=Math.min(n*3,36);
+  for(let i=0;i<k;i++)tick(t+Math.random()*.05,starch?3500:2200,starch?6000:4500,(starch?.35:.25)+Math.random()*.3,starch?.008:.012);
+  tick(t,500,500,.15,.03);}
+let landBudget=0;
+function patter(){if(!A||!sound||landBudget<=0)return;landBudget--;tick(A.currentTime+Math.random()*.02,900,1600,.04+Math.random()*.06,.006);}
+
+// ---------- input ----------
+const ray=new THREE.Raycaster(),ndc=new THREE.Vector2(),knife=document.getElementById('knife');
+let cutting=false,rot=false,last=null,dragHits=new Set(),speed=0,overSoap=false;
+function hitAt(x,y){ndc.set(x/innerWidth*2-1,-(y/innerHeight)*2+1);ray.setFromCamera(ndc,camera);return ray.intersectObject(soap)[0];}
+// the blade spans the whole bar: a swipe shaves the top cube off every column it sweeps across (one layer per swipe)
+const cutPlane=new THREE.Plane(new THREE.Vector3(0,1,0),0),pa=new THREE.Vector3(),pb=new THREE.Vector3(),UP=new THREE.Vector3(0,1,0);
+function toPlane(p,out){ndc.set(p.x/innerWidth*2-1,-(p.y/innerHeight)*2+1);ray.setFromCamera(ndc,camera);return ray.ray.intersectPlane(cutPlane,out);}
+function cutAlong(a,b){
+  overSoap=!!hitAt(b.x,b.y);
+  if(!toPlane(a,pa)||!toPlane(b,pb))return;
+  const dx=pb.x-pa.x,dz=pb.z-pa.z,l2=dx*dx+dz*dz;if(l2<1e-8)return;
+  const dir=new THREE.Vector3(dx,0,dz).normalize();let n=0;
+  for(let j=0;j<NZ;j++)for(let i=0;i<NX;i++){
+    const col=j*NX+i;if(dragHits.has(col))continue;
+    const cx=(i-(NX-1)/2)*S,cz=(j-(NZ-1)/2)*S,t=((cx-pa.x)*dx+(cz-pa.z)*dz)/l2;
+    if(t<0||t>1)continue;
+    let k=NY-1;while(k>=0&&!live[idx(i,k,j)])k--;if(k<0)continue;
+    dragHits.add(col);pop(idx(i,k,j),UP,dir);n++;}
+  if(n){soap.instanceMatrix.needsUpdate=true;count+=n;crunch(n);
+    document.getElementById('cnt').textContent=count.toLocaleString()+' cubes';
+    if(hintOn){hintOn=false;document.getElementById('hint').style.opacity=0;}
+  }
+}
+const cv=renderer.domElement;
+cv.addEventListener('contextmenu',e=>e.preventDefault());
+cv.addEventListener('pointerdown',e=>{initAudio();cv.setPointerCapture(e.pointerId);last={x:e.clientX,y:e.clientY};
+  if(e.button===2||e.shiftKey||!hitAt(last.x,last.y))rot=true;else{cutting=true;dragHits.clear();const h=hitAt(last.x,last.y);cutPlane.constant=-h.point.y;}});   // drag off the soap = rotate
+cv.addEventListener('pointermove',e=>{const p={x:e.clientX,y:e.clientY};
+  kPtr=p;
+  if(rot&&last){yaw-=(p.x-last.x)*.008;pitch=Math.min(1.5,Math.max(.05,pitch+(p.y-last.y)*.006));placeCam();}
+  else if(cutting&&last){speed=Math.hypot(p.x-last.x,p.y-last.y);cutAlong(last,p);}
+  last=p;});
+cv.addEventListener('pointerleave',()=>{if(!cutting&&!rot)kPtr=null;});
+addEventListener('pointerup',()=>{cutting=rot=false;speed=0;overSoap=false;});
+addEventListener('keydown',e=>{if(e.key==='n'||e.key==='N')newBar(lastHex);});
+addEventListener('keydown',e=>{const k={ArrowLeft:[.08,0],ArrowRight:[-.08,0],ArrowUp:[0,.06],ArrowDown:[0,-.06]}[e.key];if(k){yaw+=k[0];pitch=Math.min(1.5,Math.max(.05,pitch+k[1]));placeCam();}});
+cv.addEventListener('wheel',e=>{dist=Math.min(8,Math.max(2.2,dist*(1+e.deltaY*.001)));placeCam();},{passive:true});
+document.getElementById('starch').onclick=e=>{starch=!starch;e.target.classList.toggle('on',starch);recolor();};
+document.getElementById('snd').onclick=e=>{sound=!sound;e.target.classList.toggle('on',sound);e.target.textContent=sound?'🔊 Sound':'🔇 Sound';};
+document.getElementById('new').onclick=()=>newBar();
+document.getElementById('csz').onchange=e=>{S=+e.target.value;buildSoap();newBar(lastHex);};
+const sws=document.getElementById('sws');
+COLORS.forEach(c=>{const s=document.createElement('span');s.className='sw';s.style.background=c;s.onclick=()=>newBar(c);sws.appendChild(s);});
+
+
+// 3D paring knife, real-life scale: soap ~9cm long, blade ~8.5cm, handle ~10cm
+const knife3=new THREE.Group(),bladeShape=new THREE.Shape();
+bladeShape.moveTo(0,0);bladeShape.lineTo(2.4,0);bladeShape.lineTo(2.4,.46);bladeShape.lineTo(.7,.42);bladeShape.quadraticCurveTo(.25,.36,0,0);
+const bladeGeo=new THREE.ExtrudeGeometry(bladeShape,{depth:.025,bevelEnabled:false});bladeGeo.translate(0,0,-.0125);
+const steel=new THREE.MeshStandardMaterial({color:'#e3e8ee',metalness:.55,roughness:.22});
+const blade=new THREE.Mesh(bladeGeo,steel);
+const bolster=new THREE.Mesh(new THREE.BoxGeometry(.1,.44,.07),steel);bolster.position.set(2.45,.23,0);
+const handle=new THREE.Mesh(new THREE.BoxGeometry(2.6,.38,.15),new THREE.MeshStandardMaterial({color:'#6b4126',roughness:.6}));handle.position.set(3.8,.22,0);
+for(const r of [3.2,4.4]){const rv=new THREE.Mesh(new THREE.CylinderGeometry(.035,.035,.16,12),steel);rv.rotation.x=Math.PI/2;rv.position.set(r,.22,0);knife3.add(rv);}
+knife3.add(blade,bolster,handle);knife3.traverse(o=>{o.castShadow=true;});knife3.visible=false;scene.add(knife3);
+const kPlane=new THREE.Plane(new THREE.Vector3(0,1,0),-NY*S),kPt=new THREE.Vector3(),kRight=new THREE.Vector3(),kM=new THREE.Matrix4();
+let kPtr=null;
+function placeKnife(){
+  if(!kPtr){knife3.visible=false;return;}
+  ndc.set(kPtr.x/innerWidth*2-1,-(kPtr.y/innerHeight)*2+1);ray.setFromCamera(ndc,camera);
+  const h=ray.intersectObject(soap)[0];if(h)kPt.copy(h.point);else if(!ray.ray.intersectPlane(kPlane,kPt)){knife3.visible=false;return;}
+  kRight.setFromMatrixColumn(camera.matrixWorld,0);kRight.y=0;kRight.normalize();
+  const fwd=new THREE.Vector3().crossVectors(kRight,new THREE.Vector3(0,1,0));
+  kM.makeBasis(kRight,new THREE.Vector3(0,1,0),fwd);knife3.quaternion.setFromRotationMatrix(kM);
+  knife3.rotateX(-Math.PI/2);                            // lie flat on the soap layer, edge facing the viewer
+  knife3.position.copy(kPt).add(new THREE.Vector3(0,cutting?.08:.14,0));knife3.visible=true;
+}
+
+
+// real CC0 models (Poly Haven, inlined in models.js so the page works from file://); scaled so the soap is ~9cm long
+const M2U=2.58/0.09,gl=new THREE.GLTFLoader();
+gl.parse(JSON.stringify(ASSETS.wooden_cutting_board),'',g=>{
+  const m=g.scene;m.scale.setScalar(M2U);m.traverse(o=>{if(o.isMesh){o.receiveShadow=true;o.castShadow=true;}});
+  const bb=new THREE.Box3().setFromObject(m);m.position.set(-(bb.min.x+bb.max.x)/2,-bb.max.y+.002,-(bb.min.z+bb.max.z)/2);
+  scene.add(m);board.visible=false;
+},e=>console.warn('board',e));
+gl.parse(JSON.stringify(ASSETS.fish_knife),'',g=>{
+  const m=g.scene;m.traverse(o=>{if(o.isMesh){o.castShadow=true;}});
+  const w=new THREE.Group();w.add(m);w.rotation.z=Math.PI/2;w.scale.setScalar(M2U);   // model's tip(+y) -> local origin, handle along +x
+  const bb=new THREE.Box3().setFromObject(w);w.position.x=-bb.min.x;w.position.y=-(bb.min.y+bb.max.y)/2;
+  knife3.clear();knife3.add(w);
+},e=>console.warn('knife',e));
+
+// ---------- loop ----------
+function resize(){renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();}
+const clock=new THREE.Clock();
+function frame(now){
+  const dt=Math.min(clock.getDelta(),.033);if(respawn&&now>respawn)newBar();
+  landBudget=6;let touched=false;
+  for(let n=0;n<MAXF;n++){const f=F[n];if(!f)continue;touched=true;
+    if(f.b<3){f.v.y-=6*dt;f.p.addScaledVector(f.v,dt);
+      qd.setFromEuler(e3.set(f.av.x*dt,f.av.y*dt,f.av.z*dt));f.q.multiply(qd);
+      if(f.p.y<G/2){f.p.y=G/2;f.v.y*=-.3;f.v.x*=.5;f.v.z*=.5;f.av.multiplyScalar(.4);f.b++;patter();if(f.b>=3){f.v.set(0,0,0);f.av.set(0,0,0);}}}
+    else if(f.done)continue; else f.done=true;   // settled pieces stay on the board
+    dummy.position.copy(f.p);dummy.quaternion.copy(f.q);dummy.scale.setScalar(1);dummy.updateMatrix();fall.setMatrixAt(n,dummy.matrix);}
+  if(touched)fall.instanceMatrix.needsUpdate=true;
+  if(A){scrG.gain.setTargetAtTime(sound&&cutting&&overSoap?Math.min(.06,speed*.003):0,A.currentTime,.03);
+    scrF.frequency.setTargetAtTime((starch?4200:2800)+Math.random()*800,A.currentTime,.02);speed*=.85;}
+  placeKnife();renderer.render(scene,camera);requestAnimationFrame(frame);
+}
+addEventListener('resize',resize);resize();placeCam();buildSoap();newBar(COLORS[0]);requestAnimationFrame(frame);
+</script></body></html>
